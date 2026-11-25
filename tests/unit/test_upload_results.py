@@ -257,16 +257,17 @@ def test_connected_each_item_and_the_skipped_macro(monkeypatch):
     monkeypatch.setattr(U, 'close_protocol', lambda p: None)
     monkeypatch.setattr('atem_control.sightings.record_video_mode', lambda *a: None)
 
-    def one(protocol, slot, path, w, h, canceller, log, skip, progress=None):
+    def one(protocol, slot, path, w, h, canceller, log, skip, progress=None, on_step=None):
         return U.ItemResult(slot=slot, image_path=path, success=slot != 1,
                             reason=None if slot != 1 else 'tally-timeout')
     monkeypatch.setattr(U, '_upload_one', one)
     events, logs = [], []
     U.execute_upload([(SWITCHER, 0, '/a.png'), (SWITCHER, 1, '/b.png')], skip_tally=True,
                      macro_xml_path='/m.xml', on_event=events.append, log_append=logs.append)
-    assert [e.kind for e in events] == ['connected', 'item', 'item', 'macro-skipped']
+    assert [e.kind for e in events] == ['connected', 'item-start', 'item', 'item-start', 'item',
+                                        'macro-skipped', 'disconnected']
     assert (events[0].width, events[0].height, events[0].attempt) == (1920, 1080, 1)
-    assert [e.result.slot for e in events[1:3]] == [0, 1]
+    assert [e.result.slot for e in events if e.kind == 'item'] == [0, 1]
     assert not any('_run_for_single_ip' in line for line in logs)
 
 

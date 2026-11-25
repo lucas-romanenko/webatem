@@ -40,9 +40,11 @@ Public API:
 Each ``ItemResult`` says how its item ended in fields a host can report
 from without reading log lines: ``reason`` (a stable code for a failure),
 ``tally`` and ``tally_seconds`` (the off-air wait), ``retries`` and
-``finished_at``. ``on_event`` hears the steps as they happen (connected,
-a connect attempt retried or failed, each item done, the macros), for a
-host that writes its own log.
+``finished_at``, and ``confirmed`` (the switcher showed the new still).
+``on_event`` hears the steps as they happen (connected, a connect attempt
+retried or failed, each item starting, each step of its off-air wait, each
+item done, the macros, the disconnect), for a host that writes its own log.
+They only report: nothing about the upload changes with or without them.
 
 Also public, for a host that runs its own upload or capture worker around
 this module: ``is_slot_safe`` and ``StateNotReady`` (is a
@@ -167,6 +169,10 @@ class ItemResult:
     retries: List[tuple] = field(default_factory=list)
     # When the item ended (wall clock, ``time.time()``).
     finished_at: float = 0.0
+    # The switcher showed the slot's fingerprint (MPfe hash) turn into the
+    # new still's after the upload. False on a success where the slot held
+    # that still already, so the hash had nothing to turn into.
+    confirmed: bool = False
 
     def __post_init__(self):
         if not self.finished_at:
@@ -185,10 +191,21 @@ class UploadEvent:
       came in ``seconds``, the switcher runs ``width`` x ``height``.
     - ``'connect-failed'``: no session; ``reason`` is 'no-free-connection'
       or 'connect-timeout' (after ``attempt`` attempts); ``error`` says it.
+    - ``'item-start'``: work on the image ``path`` for ``slot`` begins.
+    - ``'tally'``: a step of that image's off-air wait, in ``reason``:
+      ``'fallback'`` (the switcher sent no tally, so its program output is
+      checked instead), then the cycle's steps as ``CycleReport.on_step``
+      names them: ``'live'``, ``'watching'`` (for ``seconds``),
+      ``'rotation'``, ``'gone'``, ``'back'`` (after ``seconds``) and
+      ``'safe'``.
     - ``'item'``: an image is done, ``result`` says how.
+    - ``'macro-start'``: applying the macros of ``path`` begins.
     - ``'macro'``: the macros of ``path`` applied (``result`` None) or
       failed (``result`` the failed row); ``error`` is the apply's summary.
     - ``'macro-skipped'``: not applied because an image failed.
+    - ``'disconnected'``: the session is closed (``seconds`` the close took).
+
+    Events only report; none of them changes what the upload does.
 
     ``at`` is when it happened (wall clock). ``slot`` is 0-indexed.
     """
@@ -433,6 +450,8 @@ def _wait_for_safe_upload_window(protocol, slot_0_indexed: int,
         source = 'present (authoritative)'
     else:
         source = 'ABSENT — using ME1 fallback'
+        if report is not None:
+            report.step('fallback', time.time())
     log_append(f"slot {slot_user}: tally source {source}")
     return wait_for_safe_cycle(
         protocol,
@@ -530,12 +549,14 @@ def _quietly(progress: Optional[Callable], *args) -> None:
 def _upload_one(protocol, slot: int, image_path: str, width: int, height: int,
                 canceller: _Canceller, log_append: Callable[[str], None],
                 skip_tally: bool,
-                progress: Optional[Callable[..., None]] = None) -> ItemResult:
+                progress: Optional[Callable[..., None]] = None,
+                on_step: Optional[Callable[[str, float, float], None]] = None) -> ItemResult:
     """``progress(slot, stage, percent)``, if given, hears what the upload
     is doing as it moves: ``preparing``, ``waiting`` (for the slot to go
     off air), ``sending`` with the percent of the still the switcher has
     granted so far, and ``verifying``. Only what really happened is
-    reported; nothing is estimated."""
+    reported; nothing is estimated. ``on_step(step, at, seconds)`` hears the steps
+    of the off-air wait (``CycleReport.on_step``, and ``'fallback'``)."""
     slot_user = slot + 1
     filename = os.path.basename(image_path)
     name = os.path.splitext(filename)[0]
@@ -562,7 +583,7 @@ def _upload_one(protocol, slot: int, image_path: str, width: int, height: int,
                            reason='cancelled')
         _quietly(progress, slot, 'waiting', None)
         not_ready = None
-        cycle = CycleReport()
+        cycle = CycleReport(on_step=on_step)
         t_tally = time.time()
         try:
             safe = _wait_for_safe_upload_window(protocol, slot, canceller, log_append,
@@ -786,7 +807,7 @@ def _upload_one(protocol, slot: int, image_path: str, width: int, height: int,
     return _result(success=True,
                    upload_seconds=upload_duration, settle_seconds=settle,
                    content_hash=expected_hash.hex(),
-                   transfer_complete=True)
+                   transfer_complete=True, confirmed=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1012,9 +1033,16 @@ def _run_for_single_ip(ip_address: str,
                                                 path=remain_path, result=out[-1]))
                 break
             t_item = time.time()
+            _tell(on_event, UploadEvent('item-start', ip_address, slot=slot, path=image_path))
+
+            def on_step(step, at, seconds=0.0, slot=slot):
+                _tell(on_event, UploadEvent('tally', ip_address, at=at, slot=slot,
+                                            reason=step, seconds=seconds))
+
             item_result = _upload_one(
                 protocol, slot, image_path, width, height,
                 canceller, log_append, skip_tally, progress=slot_progress,
+                **({'on_step': on_step} if on_event is not None else {}),
             )
             log_append(f"slot {slot + 1}: total item time {time.time() - t_item:.2f}s")
             out.append(item_result)
@@ -1028,6 +1056,7 @@ def _run_for_single_ip(ip_address: str,
         # is exactly what we want — proceed to the macro apply.
         if macro_xml_path and not canceller.is_set():
             if all(r.success for r in out):
+                _tell(on_event, UploadEvent('macro-start', ip_address, path=macro_xml_path))
                 macro_result = apply_macro_xml(protocol, macro_xml_path, log_append)
                 if macro_result is not None:
                     out.append(macro_result)
@@ -1058,6 +1087,8 @@ def _run_for_single_ip(ip_address: str,
         t_close = time.time()
         close_protocol(protocol)
         log_append(f"close took {time.time() - t_close:.2f}s")
+        _tell(on_event, UploadEvent('disconnected', ip_address,
+                                    seconds=time.time() - t_close))
 
     return out
 
