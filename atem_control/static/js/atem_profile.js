@@ -22,9 +22,12 @@
 
     // ---------- helpers ----------
 
+    // The cookie, like every other POST on the page: no template renders
+    // the hidden token field this read before, so it sent an empty token
+    // and every save and restore was a 403 (#76).
     function csrf() {
-        const el = document.querySelector('[name=csrfmiddlewaretoken]');
-        return el ? el.value : '';
+        const m = document.cookie.match(/(?:^|; )csrftoken=([^;]+)/);
+        return m ? decodeURIComponent(m[1]) : '';
     }
 
     function _newSessionId() {
