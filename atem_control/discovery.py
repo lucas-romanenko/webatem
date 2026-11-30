@@ -382,6 +382,14 @@ def sweep_ips(ips, *, settle: float = 1.0, passes: int = _SWEEP_PASSES,
                 break
             drain()
             time.sleep(0.02)
+        # One more goodbye to each switcher that answered: on a lossy link
+        # the first can be lost, and the hello it closed stays half-open on
+        # the switcher. A goodbye for nothing open is ignored.
+        for ip in responders:
+            try:
+                sock.sendto(_GOODBYE, (ip, _ATEM_PORT))
+            except OSError:
+                pass
     finally:
         sock.close()
 

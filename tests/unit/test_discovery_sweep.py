@@ -96,14 +96,14 @@ def test_a_switcher_that_misses_the_first_hello_is_found(switchers):
     (lossy,) = switchers(1)
     assert discovery.sweep_ips(['127.0.0.2'], pass_gap=0.1, settle=0.3) == ['127.0.0.2']
     time.sleep(0.1)
-    assert lossy.got == ['hello', 'hello', 'goodbye']
+    assert lossy.got == ['hello', 'hello', 'goodbye', 'goodbye']
 
 
 def test_a_switcher_that_misses_two_hellos_is_found_on_the_third_pass(switchers):
     (lossy,) = switchers(2)
     assert discovery.sweep_ips(['127.0.0.2'], pass_gap=0.1, settle=0.3) == ['127.0.0.2']
     time.sleep(0.1)
-    assert lossy.got == ['hello', 'hello', 'hello', 'goodbye']
+    assert lossy.got == ['hello', 'hello', 'hello', 'goodbye', 'goodbye']
 
 
 def test_one_pass_alone_misses_it_as_before(switchers):
@@ -118,8 +118,8 @@ def test_a_switcher_that_answered_gets_no_more_hellos(switchers):
                                 pass_gap=0.1, settle=0.3)
     assert found == ['127.0.0.2', '127.0.0.3']
     time.sleep(0.1)
-    assert quick.got == ['hello', 'goodbye']
-    assert lossy.got == ['hello', 'hello', 'goodbye']
+    assert quick.got == ['hello', 'goodbye', 'goodbye']
+    assert lossy.got == ['hello', 'hello', 'goodbye', 'goodbye']
 
 
 def test_no_session_is_ever_opened(switchers):
@@ -130,7 +130,9 @@ def test_no_session_is_ever_opened(switchers):
     time.sleep(0.1)
     for r in rs:
         assert set(r.got) <= {'hello', 'goodbye'}
-        assert r.got[-1] == 'goodbye' and r.got.count('goodbye') == 1
+        # A goodbye for its reply, then one more at the end (a lost first
+        # one would leave the hello half-open).
+        assert r.got[-2:] == ['goodbye', 'goodbye'] and r.got.count('goodbye') == 2
 
 
 def test_a_late_reply_still_gets_its_goodbye(switchers, monkeypatch):
@@ -141,7 +143,7 @@ def test_a_late_reply_still_gets_its_goodbye(switchers, monkeypatch):
     assert discovery.sweep_ips(['127.0.0.2'], pass_gap=0.1, settle=0.3) == ['127.0.0.2']
     time.sleep(0.4)
     assert r.got.count('hello') == r.replies >= 2
-    assert r.got.count('goodbye') == r.got.count('hello')
+    assert r.got.count('goodbye') == r.got.count('hello') + 1
 
 
 def test_nobody_there_ends_within_its_bound(switchers):
