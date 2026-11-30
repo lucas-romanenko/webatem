@@ -145,10 +145,28 @@ class CycleReport:
     - ``gaps``: ``[gone_at, back_at]`` wall-clock times (``time.time()``) of
       each stretch with no switcher state; ``back_at`` is None for one still
       open when the cycle ended.
+    - ``on_step``: if set, ``on_step(step, at, seconds)`` hears each step as
+      it happens (``at`` wall clock): ``'live'`` (on air at the start,
+      waiting for it to go off), ``'watching'`` (off air, watching for
+      ``seconds``, the cycle's observation window), ``'rotation'`` (went on
+      air while watched, waiting for it to go off again), ``'safe'``,
+      ``'gone'`` (no switcher state) and ``'back'`` (it came back after
+      ``seconds``; the cycle starts again). ``seconds`` is 0 for the rest. An
+      exception in it is ignored.
     """
     seen_live: bool = False
     ended: str = ''
     gaps: List[list] = field(default_factory=list)
+    on_step: Optional[Callable[[str, float, float], None]] = field(
+        default=None, repr=False, compare=False)
+
+    def step(self, step: str, at: float, seconds: float = 0.0) -> None:
+        if self.on_step is None:
+            return
+        try:
+            self.on_step(step, at, seconds)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 # The cycle's phases (see wait_for_safe_cycle).
@@ -235,36 +253,43 @@ def wait_for_safe_cycle(
             if gap_since is None:
                 gap_since = read_at
                 seen.gaps.append([read_at, None])
+                seen.step('gone', read_at)
                 sink(f'{label}: switcher state gone (session reconnecting), '
                      f'the source cannot be seen until it is back')
             phase = _START
         else:
             if gap_since is not None:
                 seen.gaps[-1][1] = now
+                seen.step('back', now, now - gap_since)
                 sink(f'{label}: switcher state back after {now - gap_since:.1f}s, '
                      f'starting the cycle again')
                 gap_since = None
             if phase == _START and live:
                 # Phase 1 -- currently live, wait until cold.
                 seen.seen_live = True
+                seen.step('live', now)
                 sink(f'{label}: currently live, waiting for cold...')
                 phase = _WAIT_COLD
             elif phase in (_START, _WAIT_COLD) and not live:
+                seen.step('watching', now, observation)
                 sink(f'{label}: observing up to {int(observation)}s for live...')
                 phase, obs_start = _OBSERVE, now
             elif phase == _OBSERVE:
                 # Phase 2 -- a source going live here is a rotation, not a gap.
                 if live:
                     seen.seen_live = True
+                    seen.step('rotation', now)
                     sink(f'{label}: rotation detected, waiting for trailing cold...')
                     phase = _TRAILING
                 elif now - obs_start >= observation:
                     seen.ended = 'no-activity'
+                    seen.step('safe', now)
                     sink(f'{label}: no activity in {int(observation)}s, safe')
                     return True
             elif phase == _TRAILING and not live:
                 # Phase 3 -- went live while observed; this is the trailing cold.
                 seen.ended = 'cycle-complete'
+                seen.step('safe', now)
                 sink(f'{label}: cycle complete, safe')
                 return True
 
