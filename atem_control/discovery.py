@@ -10,7 +10,9 @@ switchers on a network:
     This is the zero-touch "open it and they're there" default.
 
   * **On-demand subnet sweep** — a light UDP "hello" (the client
-    handshake opcode ``0x01``) to every host on a /24. Each real ATEM
+    handshake opcode ``0x01``) to every host on a /24, tried again for
+    the addresses that stay silent (up to three passes, so one lost
+    packet on a lossy link doesn't hide a switcher). Each real ATEM
     answers with its handshake reply; we send an immediate protocol
     goodbye and never complete the third leg, so NO session is ever
     established on the switcher — it's strictly lighter than a normal
@@ -182,7 +184,7 @@ def _name_for_ip(ip: str) -> tuple[str, str]:
 # On-demand subnet sweep
 # --------------------------------------------------------------------------
 
-# Largest network we'll auto-sweep: a /22 is 1024 addresses (~1s of
+# Largest network we'll auto-sweep: a /22 is 1024 addresses (~0.3 s per pass of
 # hellos), which covers a facility spread across several /24s on one
 # subnet (the studio VLAN here is a /22). Anything wider than this (a
 # /16, say) we clamp to the host's /24 rather than firing 65k hellos —
@@ -283,11 +285,31 @@ def local_subnet(prefer=None) -> str | None:
     return str(net) if net else None
 
 
-def sweep_ips(ips, *, settle: float = 2.0) -> list[str]:
+# The sweep says hello to each address up to _SWEEP_PASSES times, waiting
+# _PASS_GAP between passes, and later passes go only to addresses that
+# haven't answered yet. One hello per address (until 2.8.1) missed a Mini
+# Pro over a lossy VPN five scans in a row (#76): one lost hello, or one
+# lost reply, hid the switcher. Three tries find it unless the link loses
+# most of what it carries, and a switcher that answered gets no more.
+_SWEEP_PASSES = 3
+_PASS_GAP = 0.4
+# Hellos sent between short pauses: 8 per 2 ms, half the rate before 2.8.1,
+# so a burst doesn't overrun a slow link's queue and drop the hellos too.
+_SWEEP_BATCH = 8
+# After the last pass, stop once no new switcher has answered for
+# ``settle`` seconds, and never later than this.
+_SETTLE_MAX = 4.0
+
+
+def sweep_ips(ips, *, settle: float = 1.0, passes: int = _SWEEP_PASSES,
+              pass_gap: float = _PASS_GAP) -> list[str]:
     """Send the light ATEM hello to each IP in ``ips`` and return those
-    that answered like an ATEM. Half-open only — a goodbye is sent to
-    every responder, no session is established. ``settle`` is how long to
-    keep collecting replies after the last hello goes out."""
+    that answered like an ATEM. Half-open only — a goodbye is sent for
+    every handshake reply, no session is established. Addresses that
+    haven't answered are tried again, ``passes`` times in all, with
+    ``pass_gap`` seconds of listening between passes. After the last pass
+    replies are collected until none has come for ``settle`` seconds (at
+    most ``_SETTLE_MAX``). Stops early once every address has answered."""
     ips = list(ips)
     if not ips:
         return []
@@ -296,6 +318,9 @@ def sweep_ips(ips, *, settle: float = 2.0) -> list[str]:
     sock.bind(('', 0))
     sock.setblocking(False)
     responders: dict[str, bool] = {}
+    hellos: dict[str, int] = {}
+    replies: dict[str, int] = {}
+    last_new = [time.monotonic()]
 
     def drain():
         while True:
@@ -312,27 +337,59 @@ def sweep_ips(ips, *, settle: float = 2.0) -> list[str]:
                 continue
             if data[12] != 0x02:      # ATEM handshake reply opcode
                 continue
-            ip = addr[0]
-            if ip not in responders:
-                responders[ip] = True
-                try:
-                    sock.sendto(_GOODBYE, addr)
-                except OSError:
-                    pass
-
-    try:
-        for n, ip in enumerate(ips, 1):
+            # A goodbye for every reply, not just the first: a reply that
+            # came late, after the next pass's hello, is still closed.
             try:
-                sock.sendto(_HELLO, (ip, _ATEM_PORT))
+                sock.sendto(_GOODBYE, addr)
             except OSError:
                 pass
-            if n % 16 == 0:
-                drain()
-                time.sleep(0.002)
-        deadline = time.time() + max(0.2, settle)
-        while time.time() < deadline:
+            replies[addr[0]] = replies.get(addr[0], 0) + 1
+            if addr[0] not in responders:
+                responders[addr[0]] = True
+                last_new[0] = time.monotonic()
+
+    def listen(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end and len(responders) < len(ips):
             drain()
-            time.sleep(0.05)
+            time.sleep(0.02)
+
+    try:
+        for p in range(max(1, passes)):
+            todo = [ip for ip in ips if ip not in responders]
+            if not todo:
+                break
+            if p:
+                listen(pass_gap)
+                todo = [ip for ip in todo if ip not in responders]
+            for n, ip in enumerate(todo, 1):
+                try:
+                    sock.sendto(_HELLO, (ip, _ATEM_PORT))
+                    hellos[ip] = hellos.get(ip, 0) + 1
+                except OSError:
+                    pass
+                if n % _SWEEP_BATCH == 0:
+                    drain()
+                    time.sleep(0.002)
+        sent = time.monotonic()
+        quiet = max(0.2, settle)
+        # Done early only once everyone answered every hello they got, so a
+        # slow reply to an earlier pass still gets its goodbye.
+        while len(responders) < len(ips) or any(
+                replies.get(ip, 0) < hellos.get(ip, 0) for ip in responders):
+            now = time.monotonic()
+            if now - max(sent, last_new[0]) >= quiet or now - sent >= _SETTLE_MAX:
+                break
+            drain()
+            time.sleep(0.02)
+        # One more goodbye to each switcher that answered: on a lossy link
+        # the first can be lost, and the hello it closed stays half-open on
+        # the switcher. A goodbye for nothing open is ignored.
+        for ip in responders:
+            try:
+                sock.sendto(_GOODBYE, (ip, _ATEM_PORT))
+            except OSError:
+                pass
     finally:
         sock.close()
 
