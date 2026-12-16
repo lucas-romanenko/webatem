@@ -324,20 +324,25 @@
             if (statePollTimer) { clearInterval(statePollTimer); statePollTimer = null; }
         },
 
+        // Returns true when the deck took the command.
         _transport: async function (action, opts) {
-            var st = store(); if (!st) return;
+            var st = store(); if (!st) return false;
             var hd = st.hyperdeck;
-            if (!hd.deckIp) return;
+            if (!hd.deckIp) return false;
             try {
                 var d = await postTransport(hd.deckIp, action, opts);
                 if (d && d.error) {
                     hd.error = d.error;
-                    // the deck switched cards: reload the play list it has now,
-                    // keeping the message (a good refresh clears hd.error)
-                    if (d.card_changed) { await this.refresh(false); if (!hd.error) hd.error = d.error; }
-                } else { hd.error = null; applyTransport(hd, d && d.transport); }
+                    // the play list changed: reload it, keeping the message
+                    // (a good refresh clears hd.error)
+                    if (d.list_changed) { await this.refresh(false); if (!hd.error) hd.error = d.error; }
+                    return false;
+                }
+                hd.error = null; applyTransport(hd, d && d.transport);
+                return true;
             } catch (e) {
                 hd.error = 'Command failed.';
+                return false;
             }
         },
 
@@ -348,19 +353,22 @@
         // Clips are the deck's play list (ids as ``clips get`` gives them), so
         // no slot select: selecting a slot rebuilds the play list from the
         // card and would undo an edited one (AV Server's content change).
-        // expect_slot makes the server refuse if the deck switched cards
-        // since this list was read (the ids would point at other clips).
+        // expect_slot / expect_name make the server refuse if the deck
+        // switched cards or the list changed since it was read (the id would
+        // point at another clip).
         playClip: function (c) {
             var hd = store().hyperdeck;
-            this._transport('play', { clip_id: c.clip_id, expect_slot: c.slot, loop: hd.loop, single_clip: hd.loop });
+            this._transport('play', { clip_id: c.clip_id, expect_slot: c.slot, expect_name: c.name, loop: hd.loop, single_clip: hd.loop });
         },
-        cueClip: function (c) { this._transport('goto', { clip_id: c.clip_id, expect_slot: c.slot }); },
+        cueClip: function (c) { this._transport('goto', { clip_id: c.clip_id, expect_slot: c.slot, expect_name: c.name }); },
         // Make another card the active one. The deck then builds its play
         // list from that card's files (an edited play list is replaced).
         selectSlot: async function (s) {
             if (!s || s.active || !s.connected) return;
             if (!window.confirm('Play from ' + s.name + '? The deck builds its play list from that card.')) return;
-            await this._transport('slot', { slot: s.id });
+            if (!(await this._transport('slot', { slot: s.id }))) return;
+            // the deck builds the new play list a moment after the switch
+            await new Promise(function (r) { setTimeout(r, 600); });
             this.refresh(false);
         },
         pause: function () { this._transport('pause'); },

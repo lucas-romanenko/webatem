@@ -24,8 +24,16 @@ class _BadAction(Exception):
     pass
 
 
-class _CardChanged(Exception):
+class _ListChanged(Exception):
     pass
+
+
+def _slot_num(v):
+    """A slot id as an int, or None ('none', empty, missing)."""
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
 
 
 def _deck_name(ip):
@@ -58,6 +66,23 @@ def _in_play_list(file_name, listed):
     return bool(dot and stem) and stem in listed
 
 
+def _read_play_list(hd, active):
+    """``clips get``, read so it belongs to ``active``: if the deck switched
+    cards meanwhile (the list would be tagged with the wrong card), read
+    again. Returns ``(clips, active slot, error)``; an empty timeline is already ``[]``
+    (bmdwire maps 107), so an error is a real refusal and is shown."""
+    for _ in range(3):
+        try:
+            playlist = hd.clips_get()
+        except HyperdeckError as e:
+            return [], active, str(e) or 'the deck refused clips get'
+        now = _slot_num(hd.transport_info().get('slot id'))
+        if now == active:
+            return playlist, active, None
+        active = now
+    return [], active, 'the deck kept switching cards; refresh to try again'
+
+
 def _read_state(hd):
     """Full deck snapshot: model, slots (with connected status), the deck's
     play list, the card files that aren't in it, and transport. Used on open /
@@ -74,10 +99,7 @@ def _read_state(hd):
     except (TypeError, ValueError):
         nslots = 0
     transport = hd.transport_info()
-    try:
-        active = int(transport.get('slot id'))
-    except (TypeError, ValueError):
-        active = None
+    active = _slot_num(transport.get('slot id'))
     slots, files = [], []
     for sid in range(1, nslots + 1):
         try:
@@ -99,14 +121,13 @@ def _read_state(hd):
                                   'slot': sid, 'slot_name': name})
             except HyperdeckError:
                 pass
+    playlist, active, playlist_error = _read_play_list(hd, active)
+    for s in slots:
+        s['active'] = s['id'] == active
     active_name = next((s['name'] for s in slots if s['id'] == active), '')
-    playlist_error = None
-    try:
-        playlist = hd.clips_get()
-    except HyperdeckError as e:
-        # an empty timeline is already [] (bmdwire maps 107); this is a real
-        # refusal, so say it rather than show an empty play list
-        playlist, playlist_error = [], str(e) or 'the deck refused clips get'
+    if playlist_error and not any(s['active'] and s['connected'] for s in slots):
+        # no card in the active slot: nothing to list, nothing refused
+        playlist, playlist_error = [], None
     clips = [{'clip_id': c.clip_id, 'name': c.name, 'duration': c.duration,
               'slot': active, 'slot_name': active_name} for c in playlist]
     listed = {(c['name'] or '').strip().lower() for c in clips}
@@ -158,12 +179,32 @@ def hyperdeck_status(request):
         return JsonResponse({'error': str(e)}, status=502)
 
 
+def _check_play_list(hd, body):
+    """Play-list ids are positions in the play list the modal showed. If the
+    deck switched cards (``expect_slot``) or the list changed under the same
+    id (``expect_name``: AV Server's content change renumbers it), refuse
+    rather than play another clip on air."""
+    if _slot_num(hd.transport_info().get('slot id')) != _slot_num(body.get('expect_slot')):
+        raise _ListChanged()
+    want = (body.get('expect_name') or '').strip().lower()
+    if not want:
+        return
+    cid = int(body['clip_id'])
+    try:
+        names = {c.clip_id: (c.name or '').strip().lower() for c in hd.clips_get()}
+    except HyperdeckError:
+        raise _ListChanged()
+    if names.get(cid) != want:
+        raise _ListChanged()
+
+
 @require_POST
 @access_required
 def hyperdeck_transport(request):
     """Run one transport action on a deck and return the fresh status.
 
-    Body: ``{ip, action, clip_id?, expect_slot?, slot?, loop?, single_clip?}``;
+    Body: ``{ip, action, clip_id?, expect_slot?, expect_name?, slot?, loop?,
+    single_clip?}``;
     ``action`` ∈ play / pause / stop / goto / slot (make ``slot`` the active
     card, which rebuilds the play list from it).
     """
@@ -177,20 +218,14 @@ def hyperdeck_transport(request):
         return HttpResponseBadRequest('valid ip and action required')
 
     def run(hd):
-        # Play-list ids belong to the active card. ``expect_slot`` is the card
-        # the modal's list came from: if the deck has switched cards since,
-        # refuse rather than play whatever has that id on the new card. Never
-        # select a slot here: that rebuilds the play list from the card and
-        # undoes an edited one (AV Server's content change). Switching cards
-        # is its own action, ``slot``.
+        # Never select a slot for play/goto: that rebuilds the play list from
+        # the card and undoes an edited one (AV Server's content change).
+        # Switching cards is its own action, ``slot``.
         if action == 'slot':
             hd.slot_select(int(body['slot']))
             return hd.transport_info()
-        expect = body.get('expect_slot')
-        if expect is not None and action in ('play', 'goto'):
-            now = hd.transport_info().get('slot id')
-            if str(now) != str(expect):
-                raise _CardChanged(now)
+        if action in ('play', 'goto') and 'expect_slot' in body:
+            _check_play_list(hd, body)
         if action == 'play':
             hd.play(loop=bool(body.get('loop')),
                     single_clip=bool(body.get('single_clip')),
@@ -209,10 +244,10 @@ def hyperdeck_transport(request):
         transport = with_deck(ip, run)
     except _BadAction as e:
         return HttpResponseBadRequest(f'unknown action: {e}')
-    except _CardChanged:
-        return JsonResponse({'error': "The deck switched cards, so its play "
-                             "list changed. The list is refreshed: try again.",
-                             'card_changed': True}, status=409)
+    except _ListChanged:
+        return JsonResponse({'error': "The deck's play list changed. The list "
+                             "is refreshed: try again.",
+                             'list_changed': True}, status=409)
     except (KeyError, ValueError, TypeError):
         return HttpResponseBadRequest('bad clip_id or slot')
     except (OSError, HyperdeckError) as e:

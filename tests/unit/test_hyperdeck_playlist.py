@@ -167,7 +167,7 @@ def test_play_is_refused_when_the_deck_switched_cards(client):
     # the list came from SD1; the deck is on SD2 now, where id 1 is another clip
     deck = _FakeDeck({1: [A, B], 2: [B]}, [B], active=2)
     r = _post(client, deck, action='play', clip_id=1, expect_slot=1)
-    assert r.status_code == 409 and r.json()['card_changed']
+    assert r.status_code == 409 and r.json()['list_changed']
     assert deck.sent == []
 
 
@@ -192,3 +192,43 @@ def test_switching_cards_is_its_own_action(client):
     assert r.status_code == 200 and deck.sent == [('slot select', 2)]
     assert r.json()['transport']['slot id'] == '2'
 
+
+
+@pytest.mark.django_db
+def test_play_is_refused_when_the_play_list_was_renumbered(client):
+    # the modal showed [1: Old]; AV Server's content change made it [1: New]
+    deck = _FakeDeck({1: [A, B]}, [B], active=1)
+    r = _post(client, deck, action='play', clip_id=1, expect_slot=1,
+              expect_name='Old Content.mp4')
+    assert r.status_code == 409 and deck.sent == []
+    r = _post(client, deck, action='play', clip_id=1, expect_slot=1,
+              expect_name='new content.mp4')
+    assert r.status_code == 200 and deck.sent[0][0] == 'play'
+
+
+@pytest.mark.django_db
+def test_a_list_read_with_no_active_card_cannot_play_by_id(client):
+    deck = _FakeDeck({1: [A]}, [A], active=1)
+    r = _post(client, deck, action='goto', clip_id=1, expect_slot=None)
+    assert r.status_code == 409 and deck.sent == []
+
+
+def test_no_card_in_the_active_slot_is_not_a_refusal():
+    deck = _FakeDeck({2: [A]}, HyperdeckError(105, 'no disk'), active=1)
+    st = views._read_state(deck)
+    assert st['playlist_error'] is None and st['clips'] == []
+
+
+def test_play_list_read_during_a_card_switch_is_tagged_with_the_new_card():
+    deck = _FakeDeck({1: [A], 2: [B]}, [A], active=1)
+    real = deck.clips_get
+
+    def switching():
+        out = real()
+        if deck.active == 1:          # the switch lands mid-read
+            deck.active, deck.playlist = 2, [B]
+        return out
+    deck.clips_get = switching
+    st = views._read_state(deck)
+    assert [(c["name"], c["slot"], c["slot_name"]) for c in st["clips"]] == [("New Content.mp4", 2, "SD2")]
+    assert [s["active"] for s in st["slots"]] == [False, True]
