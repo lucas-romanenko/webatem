@@ -42,17 +42,36 @@ def _slot_label(sid, nslots, si):
     return 'SD%d' % sid
 
 
+def _file_key(name):
+    """A file's identity for matching a play-list entry to a file on the card:
+    case-insensitive, with or without its extension (decks differ on whether
+    ``clips get`` repeats the extension)."""
+    n = (name or '').strip().lower()
+    stem, dot, ext = n.rpartition('.')
+    return stem if dot and stem and ' ' not in ext else n
+
+
 def _read_state(hd):
-    """Full deck snapshot: model, slots (with connected status), every card's
-    clips (tagged with their slot), and transport. Used on open / refresh —
-    the ~1 Hz poll uses the lighter ``_read_status``."""
+    """Full deck snapshot: model, slots (with connected status), the deck's
+    play list, the card files that aren't in it, and transport. Used on open /
+    refresh; the ~1 Hz poll uses the lighter ``_read_status``.
+
+    ``clips`` is the play list (``clips get``, the timeline of the active
+    slot): what the ATEM sees and what ASC's HyperDeck tab lists, same order
+    and ids, the ids ``play`` / ``goto`` take. A file can be on a card without
+    being in it (AV Server's content change edits the play list and leaves
+    the old file on the card), so those are ``other_files``, per slot."""
     info = hd.device_info()
     try:
         nslots = int(info.get('slot count') or 0)
     except (TypeError, ValueError):
         nslots = 0
     transport = hd.transport_info()
-    slots, clips = [], []
+    try:
+        active = int(transport.get('slot id'))
+    except (TypeError, ValueError):
+        active = None
+    slots, files = [], []
     for sid in range(1, nslots + 1):
         try:
             si = hd.slot_info(sid)
@@ -63,22 +82,32 @@ def _read_state(hd):
         slots.append({
             'id': sid, 'name': name, 'status': status,
             'connected': status == 'mounted',
+            'active': sid == active,
             'volume': si.get('volume name') or '',
         })
         if status == 'mounted':
             try:
                 for c in hd.disk_list(sid):
-                    clips.append({
-                        'clip_id': c.clip_id, 'name': c.name,
-                        'duration': c.duration, 'slot': sid, 'slot_name': name,
-                    })
+                    files.append({'name': c.name, 'duration': c.duration,
+                                  'slot': sid, 'slot_name': name})
             except HyperdeckError:
                 pass
+    active_name = next((s['name'] for s in slots if s['id'] == active), '')
+    try:
+        playlist = hd.clips_get()
+    except HyperdeckError:
+        playlist = []
+    clips = [{'clip_id': c.clip_id, 'name': c.name, 'duration': c.duration,
+              'slot': active, 'slot_name': active_name} for c in playlist]
+    listed = {_file_key(c['name']) for c in clips}
+    other_files = [f for f in files
+                   if f['slot'] != active or _file_key(f['name']) not in listed]
     return {
         'model': info.get('model') or '',
         'video_format': transport.get('video format') or '',
         'slots': slots,
         'clips': clips,
+        'other_files': other_files,
         'transport': transport,
     }
 
@@ -91,7 +120,8 @@ def _read_status(hd):
 @require_GET
 @access_required
 def hyperdeck_state(request):
-    """Full snapshot (slots + per-card clips + transport + name). Fetched on
+    """Full snapshot (slots + play list + other card files + transport +
+    name). Fetched on
     modal open / deck switch / manual refresh."""
     ip = (request.GET.get('ip') or '').strip()
     if not is_valid_ip(ip):

@@ -2,7 +2,8 @@
  * HyperDeck transport modal controller.
  *
  * Drives the control-page HyperDeck modal over the /atem/hyperdeck/ HTTP
- * endpoints. Full snapshot (slots + per-card clips + deck name) is fetched on
+ * endpoints. Full snapshot (slots + the deck's play list + the card files not
+ * in it + deck name) is fetched on
  * open / deck-switch / refresh; the lighter status endpoint (transport only) is
  * polled ~1 Hz for live status + timecode. All reactive state lives on
  * Alpine.store('atem').hyperdeck (+ .hyperdeckOpen).
@@ -108,6 +109,7 @@
         hd.videoFormat = (data && data.video_format) || '';
         hd.slots = (data && data.slots) || [];
         hd.clips = (data && data.clips) || [];
+        hd.otherFiles = (data && data.other_files) || [];
         applyTransport(hd, data && data.transport);
     }
 
@@ -128,7 +130,7 @@
                 });
             hd.decks = decks;
             hd.deckIp = decks.length ? decks[0].network_address : null;
-            hd.clips = []; hd.slots = []; hd.transport = {}; hd.name = null; hd.model = '';
+            hd.clips = []; hd.otherFiles = []; hd.slots = []; hd.transport = {}; hd.name = null; hd.model = '';
             hd.error = decks.length ? null : 'No HyperDecks are configured on this ATEM.';
             st.hyperdeckOpen = true;
             if (hd.deckIp) {
@@ -205,10 +207,10 @@
                 // the selected deck vanished — move to the first remaining, or empty out
                 if (hd.decks.length) {
                     hd.deckIp = hd.decks[0].network_address;
-                    hd.clips = []; hd.slots = []; hd.transport = {}; hd.name = null; hd.error = null;
+                    hd.clips = []; hd.otherFiles = []; hd.slots = []; hd.transport = {}; hd.name = null; hd.error = null;
                     this.refresh(true); this._loadDeckOverview();
                 } else {
-                    hd.deckIp = null; hd.clips = []; hd.slots = []; hd.transport = {};
+                    hd.deckIp = null; hd.clips = []; hd.otherFiles = []; hd.slots = []; hd.transport = {};
                     hd.name = null; hd.model = '';
                     hd.error = 'No HyperDecks are configured on this ATEM.';
                     this.stopPoll();
@@ -227,7 +229,7 @@
         selectDeck: function (ip) {
             var st = store(); if (!st) return;
             st.hyperdeck.deckIp = ip;
-            st.hyperdeck.clips = []; st.hyperdeck.slots = [];
+            st.hyperdeck.clips = []; st.hyperdeck.otherFiles = []; st.hyperdeck.slots = [];
             st.hyperdeck.transport = {}; st.hyperdeck.name = null;
             this.refresh(true);
         },
@@ -306,6 +308,7 @@
                         if (d.video_format) hd.videoFormat = d.video_format;
                         hd.slots = d.slots || [];
                         hd.clips = d.clips || [];
+                        hd.otherFiles = d.other_files || [];
                         // transport stays owned by the 1 Hz status poll + interpolation
                     }
                 })
@@ -336,11 +339,14 @@
             var hd = store().hyperdeck;
             this._transport('play', { loop: hd.loop, single_clip: hd.loop });
         },
+        // Clips are the deck's play list (ids as ``clips get`` gives them), so
+        // no slot select: selecting a slot rebuilds the play list from the
+        // card and would undo an edited one (AV Server's content change).
         playClip: function (c) {
             var hd = store().hyperdeck;
-            this._transport('play', { clip_id: c.clip_id, slot: c.slot, loop: hd.loop, single_clip: hd.loop });
+            this._transport('play', { clip_id: c.clip_id, loop: hd.loop, single_clip: hd.loop });
         },
-        cueClip: function (c) { this._transport('goto', { clip_id: c.clip_id, slot: c.slot }); },
+        cueClip: function (c) { this._transport('goto', { clip_id: c.clip_id }); },
         pause: function () { this._transport('pause'); },
         stop: function () { this._transport('stop'); },
 

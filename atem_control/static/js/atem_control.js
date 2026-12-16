@@ -2685,7 +2685,9 @@
         slots: [],
         // [{id, name, status, connected}]
         clips: [],
-        // [{clip_id, name, duration, slot, slot_name}]
+        // the deck's play list: [{clip_id, name, duration, slot, slot_name}]
+        otherFiles: [],
+        // card files not in the play list: [{name, duration, slot, slot_name}]
         transport: {},
         loop: false,
         loading: false,
