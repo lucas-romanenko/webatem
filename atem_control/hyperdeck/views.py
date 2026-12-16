@@ -8,7 +8,6 @@ the ATEM control page.
 """
 import json
 import logging
-from collections import Counter
 
 from django.http import HttpResponseBadRequest, JsonResponse
 from django.views.decorators.http import require_GET, require_POST
@@ -59,32 +58,11 @@ def _slot_label(sid, nslots, si):
     return 'SD%d' % sid
 
 
-def _not_in_play_list(files, names):
-    """The card files the play list doesn't account for. Each play-list entry
-    accounts for one file: by full name first (case-insensitive), then, for
-    an entry given without an extension (decks differ on whether ``clips
-    get`` repeats it), by the file's name minus its extension. So Intro.mov
-    and Intro.mp4 against one entry "Intro" leave one file over."""
-    left = Counter((n or '').strip().lower() for n in names)
-    keys = [(f['name'] or '').strip().lower() for f in files]
-    matched = [False] * len(files)
-    for i, k in enumerate(keys):
-        if left[k] > 0:
-            left[k] -= 1
-            matched[i] = True
-    for i, k in enumerate(keys):
-        stem, dot, _ext = k.rpartition('.')
-        if not matched[i] and dot and stem and left[stem] > 0:
-            left[stem] -= 1
-            matched[i] = True
-    return [f for f, m in zip(files, matched) if not m]
-
-
 def _read_play_list(hd, active):
     """``clips get``, read so it belongs to ``active``: if the deck switched
     cards meanwhile (the list would be tagged with the wrong card), read
-    again. Returns ``(clips, active slot, error)``; an empty timeline is already ``[]``
-    (bmdwire maps 107), so an error is a real refusal and is shown."""
+    again. Returns ``(clips, active slot, error)``; an empty timeline is
+    already ``[]`` (bmdwire maps 107), so an error is a real refusal and is shown."""
     for _ in range(3):
         try:
             playlist = hd.clips_get()
@@ -99,14 +77,15 @@ def _read_play_list(hd, active):
 
 def _read_state(hd):
     """Full deck snapshot: model, slots (with connected status), the deck's
-    play list, the card files that aren't in it, and transport. Used on open /
-    refresh; the ~1 Hz poll uses the lighter ``_read_status``.
+    play list and transport. Used on open / refresh; the ~1 Hz poll uses the
+    lighter ``_read_status``.
 
     ``clips`` is the play list (``clips get``, the timeline of the active
     slot): what the ATEM sees and what ASC's HyperDeck tab lists, same order
-    and ids, the ids ``play`` / ``goto`` take. A file can be on a card without
-    being in it (AV Server's content change edits the play list and leaves
-    the old file on the card), so those are ``other_files``, per slot."""
+    and ids, the ids ``play`` / ``goto`` take. Files on a card that aren't in
+    it (AV Server's content change leaves the old file) are not shown: the
+    modal shows what the ATEM shows. (atemwire doesn't parse the ATEM's own
+    HyperDeck messages yet, so the play list is read from the deck.)"""
     info = hd.device_info()
     try:
         nslots = int(info.get('slot count') or 0)
@@ -114,7 +93,7 @@ def _read_state(hd):
         nslots = 0
     transport = hd.transport_info()
     active = _slot_num(transport.get('slot id'))
-    slots, files = [], []
+    slots = []
     for sid in range(1, nslots + 1):
         try:
             si = hd.slot_info(sid)
@@ -128,13 +107,6 @@ def _read_state(hd):
             'active': sid == active,
             'volume': si.get('volume name') or '',
         })
-        if status == 'mounted':
-            try:
-                for c in hd.disk_list(sid):
-                    files.append({'name': c.name, 'duration': c.duration,
-                                  'slot': sid, 'slot_name': name})
-            except HyperdeckError:
-                pass
     playlist, active, playlist_error = _read_play_list(hd, active)
     for s in slots:
         s['active'] = s['id'] == active
@@ -144,15 +116,11 @@ def _read_state(hd):
         playlist, playlist_error = [], None
     clips = [{'clip_id': c.clip_id, 'name': c.name, 'duration': c.duration,
               'slot': active, 'slot_name': active_name} for c in playlist]
-    on_active = [f for f in files if f['slot'] == active]
-    unlisted = _not_in_play_list(on_active, [c['name'] for c in clips])
-    other_files = [f for f in files if f['slot'] != active or f in unlisted]
     return {
         'model': info.get('model') or '',
         'video_format': transport.get('video format') or '',
         'slots': slots,
         'clips': clips,
-        'other_files': other_files,
         'playlist_error': playlist_error,
         'transport': transport,
     }
@@ -166,7 +134,7 @@ def _read_status(hd):
 @require_GET
 @access_required
 def hyperdeck_state(request):
-    """Full snapshot (slots + play list + other card files + transport +
+    """Full snapshot (slots + play list + transport +
     name). Fetched on
     modal open / deck switch / manual refresh."""
     ip = (request.GET.get('ip') or '').strip()

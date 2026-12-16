@@ -173,22 +173,6 @@
                                     </div>
                                 </template>
                             </div>
-                            <!-- Files on the cards that aren't in the play list (the ATEM
-                                 and ASC don't list them); collapsed, nothing hidden. -->
-                            <details class="mt-3 px-3 text-xs" x-show="$store.atem.hyperdeck.otherFiles.length">
-                                <summary class="cursor-pointer select-none opacity-50 hover:opacity-80 py-1"
-                                         x-text="'Also on the card · ' + $store.atem.hyperdeck.otherFiles.length + ($store.atem.hyperdeck.otherFiles.length === 1 ? ' file' : ' files') + ' not in the play list'"></summary>
-                                <div class="space-y-0.5 mt-1 opacity-50">
-                                    <template x-for="f in $store.atem.hyperdeck.otherFiles" :key="f.slot + '-' + f.name">
-                                        <div class="flex items-center gap-3 px-3 py-1">
-                                            <span class="w-4 shrink-0"></span>
-                                            <span class="flex-1 truncate" x-text="f.name"></span>
-                                            <span class="badge badge-ghost badge-sm shrink-0" x-text="f.slot_name"></span>
-                                            <span class="font-mono opacity-80 tabular-nums shrink-0" x-text="f.duration"></span>
-                                        </div>
-                                    </template>
-                                </div>
-                            </details>
                         </div>
                     </div>
                 </div>
