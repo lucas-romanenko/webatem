@@ -2,7 +2,8 @@
  * HyperDeck transport modal controller.
  *
  * Drives the control-page HyperDeck modal over the /atem/hyperdeck/ HTTP
- * endpoints. Full snapshot (slots + per-card clips + deck name) is fetched on
+ * endpoints. Full snapshot (slots + the deck's play list + the card files not
+ * in it + deck name) is fetched on
  * open / deck-switch / refresh; the lighter status endpoint (transport only) is
  * polled ~1 Hz for live status + timecode. All reactive state lives on
  * Alpine.store('atem').hyperdeck (+ .hyperdeckOpen).
@@ -108,6 +109,8 @@
         hd.videoFormat = (data && data.video_format) || '';
         hd.slots = (data && data.slots) || [];
         hd.clips = (data && data.clips) || [];
+        hd.otherFiles = (data && data.other_files) || [];
+        hd.playlistError = (data && data.playlist_error) || null;
         applyTransport(hd, data && data.transport);
     }
 
@@ -128,7 +131,7 @@
                 });
             hd.decks = decks;
             hd.deckIp = decks.length ? decks[0].network_address : null;
-            hd.clips = []; hd.slots = []; hd.transport = {}; hd.name = null; hd.model = '';
+            hd.clips = []; hd.otherFiles = []; hd.playlistError = null; hd.slots = []; hd.transport = {}; hd.name = null; hd.model = '';
             hd.error = decks.length ? null : 'No HyperDecks are configured on this ATEM.';
             st.hyperdeckOpen = true;
             if (hd.deckIp) {
@@ -205,10 +208,10 @@
                 // the selected deck vanished — move to the first remaining, or empty out
                 if (hd.decks.length) {
                     hd.deckIp = hd.decks[0].network_address;
-                    hd.clips = []; hd.slots = []; hd.transport = {}; hd.name = null; hd.error = null;
+                    hd.clips = []; hd.otherFiles = []; hd.playlistError = null; hd.slots = []; hd.transport = {}; hd.name = null; hd.error = null;
                     this.refresh(true); this._loadDeckOverview();
                 } else {
-                    hd.deckIp = null; hd.clips = []; hd.slots = []; hd.transport = {};
+                    hd.deckIp = null; hd.clips = []; hd.otherFiles = []; hd.playlistError = null; hd.slots = []; hd.transport = {};
                     hd.name = null; hd.model = '';
                     hd.error = 'No HyperDecks are configured on this ATEM.';
                     this.stopPoll();
@@ -227,7 +230,7 @@
         selectDeck: function (ip) {
             var st = store(); if (!st) return;
             st.hyperdeck.deckIp = ip;
-            st.hyperdeck.clips = []; st.hyperdeck.slots = [];
+            st.hyperdeck.clips = []; st.hyperdeck.otherFiles = []; st.hyperdeck.playlistError = null; st.hyperdeck.slots = [];
             st.hyperdeck.transport = {}; st.hyperdeck.name = null;
             this.refresh(true);
         },
@@ -306,6 +309,8 @@
                         if (d.video_format) hd.videoFormat = d.video_format;
                         hd.slots = d.slots || [];
                         hd.clips = d.clips || [];
+                        hd.otherFiles = d.other_files || [];
+                        hd.playlistError = d.playlist_error || null;
                         // transport stays owned by the 1 Hz status poll + interpolation
                     }
                 })
@@ -319,16 +324,25 @@
             if (statePollTimer) { clearInterval(statePollTimer); statePollTimer = null; }
         },
 
+        // Returns true when the deck took the command.
         _transport: async function (action, opts) {
-            var st = store(); if (!st) return;
+            var st = store(); if (!st) return false;
             var hd = st.hyperdeck;
-            if (!hd.deckIp) return;
+            if (!hd.deckIp) return false;
             try {
                 var d = await postTransport(hd.deckIp, action, opts);
-                if (d && d.error) hd.error = d.error;
-                else { hd.error = null; applyTransport(hd, d && d.transport); }
+                if (d && d.error) {
+                    hd.error = d.error;
+                    // the play list changed: reload it, keeping the message
+                    // (a good refresh clears hd.error)
+                    if (d.list_changed) { await this.refresh(false); if (!hd.error) hd.error = d.error; }
+                    return false;
+                }
+                hd.error = null; applyTransport(hd, d && d.transport);
+                return true;
             } catch (e) {
                 hd.error = 'Command failed.';
+                return false;
             }
         },
 
@@ -336,11 +350,27 @@
             var hd = store().hyperdeck;
             this._transport('play', { loop: hd.loop, single_clip: hd.loop });
         },
+        // Clips are the deck's play list (ids as ``clips get`` gives them), so
+        // no slot select: selecting a slot rebuilds the play list from the
+        // card and would undo an edited one (AV Server's content change).
+        // expect_slot / expect_name make the server refuse if the deck
+        // switched cards or the list changed since it was read (the id would
+        // point at another clip).
         playClip: function (c) {
             var hd = store().hyperdeck;
-            this._transport('play', { clip_id: c.clip_id, slot: c.slot, loop: hd.loop, single_clip: hd.loop });
+            this._transport('play', { clip_id: c.clip_id, expect_slot: c.slot, expect_name: c.name, loop: hd.loop, single_clip: hd.loop });
         },
-        cueClip: function (c) { this._transport('goto', { clip_id: c.clip_id, slot: c.slot }); },
+        cueClip: function (c) { this._transport('goto', { clip_id: c.clip_id, expect_slot: c.slot, expect_name: c.name }); },
+        // Make another card the active one. The deck then builds its play
+        // list from that card's files (an edited play list is replaced).
+        selectSlot: async function (s) {
+            if (!s || s.active || !s.connected) return;
+            if (!window.confirm('Play from ' + s.name + '? The deck builds its play list from that card.')) return;
+            if (!(await this._transport('slot', { slot: s.id }))) return;
+            // the deck builds the new play list a moment after the switch
+            await new Promise(function (r) { setTimeout(r, 600); });
+            this.refresh(false);
+        },
         pause: function () { this._transport('pause'); },
         stop: function () { this._transport('stop'); },
 

@@ -2683,9 +2683,13 @@
         videoFormat: "",
         // e.g. "1080p25" — for timecode fps
         slots: [],
-        // [{id, name, status, connected}]
+        // [{id, name, status, connected, active}]
         clips: [],
-        // [{clip_id, name, duration, slot, slot_name}]
+        // the deck's play list: [{clip_id, name, duration, slot, slot_name}]
+        otherFiles: [],
+        // card files not in the play list: [{name, duration, slot, slot_name}]
+        playlistError: null,
+        // the deck refused `clips get` (its message)
         transport: {},
         loop: false,
         loading: false,
