@@ -87,9 +87,10 @@ document.addEventListener('alpine:init', () => {
             name: null,         // deck's Equipment-list name, if known
             model: '',          // e.g. "HyperDeck Studio HD Mini"
             videoFormat: '',    // e.g. "1080p25" — for timecode fps
-            slots: [],          // [{id, name, status, connected}]
+            slots: [],          // [{id, name, status, connected, active}]
             clips: [],          // the deck's play list: [{clip_id, name, duration, slot, slot_name}]
             otherFiles: [],     // card files not in the play list: [{name, duration, slot, slot_name}]
+            playlistError: null, // the deck refused `clips get` (its message)
             transport: {},
             loop: false,
             loading: false,

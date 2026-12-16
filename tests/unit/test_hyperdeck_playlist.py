@@ -2,8 +2,8 @@
 
 ASC's HyperDeck tab (and the ATEM) shows the deck's play list (``clips get``,
 the active slot's timeline), not every file on the card. AV Server's content
-change edits the play list and leaves the old file on the card, so before
-2.8.2 the modal (built from ``disk list``) showed 2 clips where ASC showed 1.
+change edits the play list and leaves the old file on the card, so the modal
+built from ``disk list`` showed 2 clips where ASC showed 1.
 Files not in the play list now come back separately as ``other_files``.
 """
 import json
@@ -52,6 +52,7 @@ class _FakeDeck:
     # transport
     def slot_select(self, sid):
         self.sent.append(('slot select', sid))
+        self.active = sid
 
     def play(self, **kw):
         self.sent.append(('play', kw))
@@ -101,9 +102,25 @@ def test_empty_play_list_keeps_the_files_visible():
     assert len(st['other_files']) == 2
 
 
-def test_play_list_refused_lists_files_only():
+def test_play_list_refused_says_so_and_lists_files():
     st = views._read_state(_FakeDeck({1: [A]}, HyperdeckError(100, 'syntax error')))
     assert st['clips'] == [] and [f['name'] for f in st['other_files']] == [A[0]]
+    assert st['playlist_error']
+
+
+def test_play_list_ok_has_no_error():
+    assert views._read_state(_FakeDeck({1: [A]}, [A]))['playlist_error'] is None
+
+
+def test_same_stem_files_are_not_merged():
+    # Intro.mov and Intro.mp4 on the card, only Intro.mp4 in the play list
+    deck = _FakeDeck({1: [('Intro.mov', '1'), ('Intro.mp4', '2')]}, [('Intro.mp4', '2')])
+    assert [f['name'] for f in views._read_state(deck)['other_files']] == ['Intro.mov']
+
+
+def test_dotted_name_without_extension_matches_its_file():
+    deck = _FakeDeck({1: [('Show v1.2.mp4', '1')]}, [('Show v1.2', '1')])
+    assert views._read_state(deck)['other_files'] == []
 
 
 @pytest.mark.django_db
@@ -135,3 +152,43 @@ def test_cueing_a_play_list_clip_does_not_select_a_slot(client):
     assert r.status_code == 200 and r2.status_code == 200
     assert deck.sent == [('goto', 1),
                          ('play', {'loop': False, 'single_clip': False, 'clip_id': 1})]
+
+
+def _post(client, deck, **body):
+    with mock.patch('atem_control.hyperdeck.views.with_deck',
+                    side_effect=lambda ip, fn: fn(deck)):
+        return client.post('/atem/hyperdeck/transport/',
+                           json.dumps(dict(ip='192.168.1.241', **body)),
+                           content_type='application/json')
+
+
+@pytest.mark.django_db
+def test_play_is_refused_when_the_deck_switched_cards(client):
+    # the list came from SD1; the deck is on SD2 now, where id 1 is another clip
+    deck = _FakeDeck({1: [A, B], 2: [B]}, [B], active=2)
+    r = _post(client, deck, action='play', clip_id=1, expect_slot=1)
+    assert r.status_code == 409 and r.json()['card_changed']
+    assert deck.sent == []
+
+
+@pytest.mark.django_db
+def test_play_on_the_expected_card_plays_without_slot_select(client):
+    deck = _FakeDeck({1: [A, B]}, [B], active=1)
+    r = _post(client, deck, action='goto', clip_id=1, expect_slot=1)
+    assert r.status_code == 200 and deck.sent == [('goto', 1)]
+
+
+@pytest.mark.django_db
+def test_an_old_page_sending_slot_does_not_rebuild_the_play_list(client):
+    deck = _FakeDeck({1: [A, B]}, [B])
+    r = _post(client, deck, action='goto', clip_id=1, slot=1)
+    assert r.status_code == 200 and deck.sent == [('goto', 1)]
+
+
+@pytest.mark.django_db
+def test_switching_cards_is_its_own_action(client):
+    deck = _FakeDeck({1: [A], 2: [B]}, [A], active=1)
+    r = _post(client, deck, action='slot', slot=2)
+    assert r.status_code == 200 and deck.sent == [('slot select', 2)]
+    assert r.json()['transport']['slot id'] == '2'
+

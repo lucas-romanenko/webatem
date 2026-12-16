@@ -110,6 +110,7 @@
         hd.slots = (data && data.slots) || [];
         hd.clips = (data && data.clips) || [];
         hd.otherFiles = (data && data.other_files) || [];
+        hd.playlistError = (data && data.playlist_error) || null;
         applyTransport(hd, data && data.transport);
     }
 
@@ -130,7 +131,7 @@
                 });
             hd.decks = decks;
             hd.deckIp = decks.length ? decks[0].network_address : null;
-            hd.clips = []; hd.otherFiles = []; hd.slots = []; hd.transport = {}; hd.name = null; hd.model = '';
+            hd.clips = []; hd.otherFiles = []; hd.playlistError = null; hd.slots = []; hd.transport = {}; hd.name = null; hd.model = '';
             hd.error = decks.length ? null : 'No HyperDecks are configured on this ATEM.';
             st.hyperdeckOpen = true;
             if (hd.deckIp) {
@@ -207,10 +208,10 @@
                 // the selected deck vanished — move to the first remaining, or empty out
                 if (hd.decks.length) {
                     hd.deckIp = hd.decks[0].network_address;
-                    hd.clips = []; hd.otherFiles = []; hd.slots = []; hd.transport = {}; hd.name = null; hd.error = null;
+                    hd.clips = []; hd.otherFiles = []; hd.playlistError = null; hd.slots = []; hd.transport = {}; hd.name = null; hd.error = null;
                     this.refresh(true); this._loadDeckOverview();
                 } else {
-                    hd.deckIp = null; hd.clips = []; hd.otherFiles = []; hd.slots = []; hd.transport = {};
+                    hd.deckIp = null; hd.clips = []; hd.otherFiles = []; hd.playlistError = null; hd.slots = []; hd.transport = {};
                     hd.name = null; hd.model = '';
                     hd.error = 'No HyperDecks are configured on this ATEM.';
                     this.stopPoll();
@@ -229,7 +230,7 @@
         selectDeck: function (ip) {
             var st = store(); if (!st) return;
             st.hyperdeck.deckIp = ip;
-            st.hyperdeck.clips = []; st.hyperdeck.otherFiles = []; st.hyperdeck.slots = [];
+            st.hyperdeck.clips = []; st.hyperdeck.otherFiles = []; st.hyperdeck.playlistError = null; st.hyperdeck.slots = [];
             st.hyperdeck.transport = {}; st.hyperdeck.name = null;
             this.refresh(true);
         },
@@ -309,6 +310,7 @@
                         hd.slots = d.slots || [];
                         hd.clips = d.clips || [];
                         hd.otherFiles = d.other_files || [];
+                        hd.playlistError = d.playlist_error || null;
                         // transport stays owned by the 1 Hz status poll + interpolation
                     }
                 })
@@ -328,8 +330,12 @@
             if (!hd.deckIp) return;
             try {
                 var d = await postTransport(hd.deckIp, action, opts);
-                if (d && d.error) hd.error = d.error;
-                else { hd.error = null; applyTransport(hd, d && d.transport); }
+                if (d && d.error) {
+                    hd.error = d.error;
+                    // the deck switched cards: reload the play list it has now,
+                    // keeping the message (a good refresh clears hd.error)
+                    if (d.card_changed) { await this.refresh(false); if (!hd.error) hd.error = d.error; }
+                } else { hd.error = null; applyTransport(hd, d && d.transport); }
             } catch (e) {
                 hd.error = 'Command failed.';
             }
@@ -342,11 +348,21 @@
         // Clips are the deck's play list (ids as ``clips get`` gives them), so
         // no slot select: selecting a slot rebuilds the play list from the
         // card and would undo an edited one (AV Server's content change).
+        // expect_slot makes the server refuse if the deck switched cards
+        // since this list was read (the ids would point at other clips).
         playClip: function (c) {
             var hd = store().hyperdeck;
-            this._transport('play', { clip_id: c.clip_id, loop: hd.loop, single_clip: hd.loop });
+            this._transport('play', { clip_id: c.clip_id, expect_slot: c.slot, loop: hd.loop, single_clip: hd.loop });
         },
-        cueClip: function (c) { this._transport('goto', { clip_id: c.clip_id }); },
+        cueClip: function (c) { this._transport('goto', { clip_id: c.clip_id, expect_slot: c.slot }); },
+        // Make another card the active one. The deck then builds its play
+        // list from that card's files (an edited play list is replaced).
+        selectSlot: async function (s) {
+            if (!s || s.active || !s.connected) return;
+            if (!window.confirm('Play from ' + s.name + '? The deck builds its play list from that card.')) return;
+            await this._transport('slot', { slot: s.id });
+            this.refresh(false);
+        },
         pause: function () { this._transport('pause'); },
         stop: function () { this._transport('stop'); },
 

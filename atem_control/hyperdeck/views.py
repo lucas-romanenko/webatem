@@ -24,6 +24,10 @@ class _BadAction(Exception):
     pass
 
 
+class _CardChanged(Exception):
+    pass
+
+
 def _deck_name(ip):
     # No name database in this build — the modal shows the deck's IP.
     return None
@@ -42,13 +46,16 @@ def _slot_label(sid, nslots, si):
     return 'SD%d' % sid
 
 
-def _file_key(name):
-    """A file's identity for matching a play-list entry to a file on the card:
-    case-insensitive, with or without its extension (decks differ on whether
+def _in_play_list(file_name, listed):
+    """Is this card file in the play list? ``listed`` holds the play list's
+    names, lowercased. Full name first; the file's extension is dropped only
+    to match a play-list name given without one (decks differ on whether
     ``clips get`` repeats the extension)."""
-    n = (name or '').strip().lower()
-    stem, dot, ext = n.rpartition('.')
-    return stem if dot and stem and ' ' not in ext else n
+    n = (file_name or '').strip().lower()
+    if n in listed:
+        return True
+    stem, dot, _ext = n.rpartition('.')
+    return bool(dot and stem) and stem in listed
 
 
 def _read_state(hd):
@@ -93,21 +100,25 @@ def _read_state(hd):
             except HyperdeckError:
                 pass
     active_name = next((s['name'] for s in slots if s['id'] == active), '')
+    playlist_error = None
     try:
         playlist = hd.clips_get()
-    except HyperdeckError:
-        playlist = []
+    except HyperdeckError as e:
+        # an empty timeline is already [] (bmdwire maps 107); this is a real
+        # refusal, so say it rather than show an empty play list
+        playlist, playlist_error = [], str(e) or 'the deck refused clips get'
     clips = [{'clip_id': c.clip_id, 'name': c.name, 'duration': c.duration,
               'slot': active, 'slot_name': active_name} for c in playlist]
-    listed = {_file_key(c['name']) for c in clips}
+    listed = {(c['name'] or '').strip().lower() for c in clips}
     other_files = [f for f in files
-                   if f['slot'] != active or _file_key(f['name']) not in listed]
+                   if f['slot'] != active or not _in_play_list(f['name'], listed)]
     return {
         'model': info.get('model') or '',
         'video_format': transport.get('video format') or '',
         'slots': slots,
         'clips': clips,
         'other_files': other_files,
+        'playlist_error': playlist_error,
         'transport': transport,
     }
 
@@ -152,8 +163,9 @@ def hyperdeck_status(request):
 def hyperdeck_transport(request):
     """Run one transport action on a deck and return the fresh status.
 
-    Body: ``{ip, action, clip_id?, loop?, single_clip?}``;
-    ``action`` ∈ play / pause / stop / goto.
+    Body: ``{ip, action, clip_id?, expect_slot?, slot?, loop?, single_clip?}``;
+    ``action`` ∈ play / pause / stop / goto / slot (make ``slot`` the active
+    card, which rebuilds the play list from it).
     """
     try:
         body = json.loads(request.body or b'{}')
@@ -165,11 +177,20 @@ def hyperdeck_transport(request):
         return HttpResponseBadRequest('valid ip and action required')
 
     def run(hd):
-        # Selecting a clip on a specific card means making that card active
-        # first (clip ids are per-slot; the timeline follows the active slot).
-        slot = body.get('slot')
-        if slot is not None and action in ('play', 'goto'):
-            hd.slot_select(int(slot))
+        # Play-list ids belong to the active card. ``expect_slot`` is the card
+        # the modal's list came from: if the deck has switched cards since,
+        # refuse rather than play whatever has that id on the new card. Never
+        # select a slot here: that rebuilds the play list from the card and
+        # undoes an edited one (AV Server's content change). Switching cards
+        # is its own action, ``slot``.
+        if action == 'slot':
+            hd.slot_select(int(body['slot']))
+            return hd.transport_info()
+        expect = body.get('expect_slot')
+        if expect is not None and action in ('play', 'goto'):
+            now = hd.transport_info().get('slot id')
+            if str(now) != str(expect):
+                raise _CardChanged(now)
         if action == 'play':
             hd.play(loop=bool(body.get('loop')),
                     single_clip=bool(body.get('single_clip')),
@@ -188,8 +209,12 @@ def hyperdeck_transport(request):
         transport = with_deck(ip, run)
     except _BadAction as e:
         return HttpResponseBadRequest(f'unknown action: {e}')
+    except _CardChanged:
+        return JsonResponse({'error': "The deck switched cards, so its play "
+                             "list changed. The list is refreshed: try again.",
+                             'card_changed': True}, status=409)
     except (KeyError, ValueError, TypeError):
-        return HttpResponseBadRequest('bad clip_id')
+        return HttpResponseBadRequest('bad clip_id or slot')
     except (OSError, HyperdeckError) as e:
         return JsonResponse({'error': str(e)}, status=502)
 
@@ -202,7 +227,7 @@ def hyperdeck_transport(request):
 
 
 _TRANSPORT_VERB = {'play': 'Played', 'pause': 'Paused', 'stop': 'Stopped',
-                   'goto': 'Cued'}
+                   'goto': 'Cued', 'slot': 'Switched card on'}
 
 
 def _log_transport(request, ip, action, body):
@@ -213,8 +238,11 @@ def _log_transport(request, ip, action, body):
         verb = _TRANSPORT_VERB.get(action, action)
         clip = body.get('clip_id')
         extras = []
+        slot = body.get('slot') if action == 'slot' else body.get('expect_slot')
         if clip is not None:
             extras.append(f"clip {clip}")
+        if action == 'slot' and slot is not None:
+            extras.append(f"slot {slot}")
         if action == 'play' and body.get('loop'):
             extras.append("loop")
         detail = (' (' + ', '.join(extras) + ')') if extras else ''
@@ -226,6 +254,6 @@ def _log_transport(request, ip, action, body):
             target=ip, target_name=name,
             summary=f"{verb} HyperDeck {label}{detail}",
             clip_id=clip, loop=bool(body.get('loop')),
-            slot=body.get('slot'))
+            slot=slot)
     except Exception:
         logger.exception("hyperdeck transport activity log failed")

@@ -81,12 +81,13 @@
                             </div>
                             <div class="flex items-center gap-1.5 shrink-0">
                                 <template x-for="s in $store.atem.hyperdeck.slots" :key="s.id">
-                                    <span class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full"
-                                          :class="(s.connected ? 'bg-success/15 text-success' : 'bg-base-300 text-base-content/40') + (s.active ? ' ring-1 ring-success/70' : '')"
-                                          :title="(s.connected ? (s.volume || 'mounted') : 'empty') + (s.active ? ' · active' : '')">
+                                    <button type="button" class="inline-flex items-center gap-1 text-xs px-2 py-1 rounded-full"
+                                          :class="(s.connected ? 'bg-success/15 text-success' : 'bg-base-300 text-base-content/40') + (s.active ? ' ring-1 ring-success/70 cursor-default' : (s.connected ? ' hover:bg-success/25' : ' cursor-default'))"
+                                          :title="s.active ? (s.volume || 'mounted') + ' · playing from this card' : (s.connected ? (s.volume || 'mounted') + ' · click to play from this card' : 'empty')"
+                                          @click="window.AtemHyperdeck.selectSlot(s)">
                                         <i class="bi" :class="s.connected ? 'bi-sd-card-fill' : 'bi-sd-card'"></i>
                                         <span x-text="s.name"></span>
-                                    </span>
+                                    </button>
                                 </template>
                             </div>
                         </div>
@@ -154,7 +155,7 @@
                             <div x-show="!$store.atem.hyperdeck.loading && !$store.atem.hyperdeck.clips.length"
                                  class="flex flex-col items-center gap-2 opacity-50 py-12">
                                 <i class="bi bi-collection text-3xl"></i>
-                                <span>No clips in the deck's play list.</span>
+                                <span x-text="$store.atem.hyperdeck.playlistError ? 'The deck refused its play list: ' + $store.atem.hyperdeck.playlistError : 'No clips in the deck\'s play list.'"></span>
                             </div>
                             <div class="space-y-0.5">
                                 <template x-for="c in $store.atem.hyperdeck.clips" :key="c.clip_id">
