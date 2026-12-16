@@ -179,10 +179,13 @@ def test_play_on_the_expected_card_plays_without_slot_select(client):
 
 
 @pytest.mark.django_db
-def test_an_old_page_sending_slot_does_not_rebuild_the_play_list(client):
+def test_an_old_page_sending_slot_is_told_to_reload(client):
+    # its ids are per card file, not play-list positions: playing them could
+    # put another clip on air, and a slot select would undo the edited list
     deck = _FakeDeck({1: [A, B]}, [B])
-    r = _post(client, deck, action='goto', clip_id=1, slot=1)
-    assert r.status_code == 200 and deck.sent == [('goto', 1)]
+    r = _post(client, deck, action='play', clip_id=1, slot=1)
+    assert r.status_code == 409 and 'reload' in r.json()['error']
+    assert deck.sent == []
 
 
 @pytest.mark.django_db
@@ -232,3 +235,8 @@ def test_play_list_read_during_a_card_switch_is_tagged_with_the_new_card():
     st = views._read_state(deck)
     assert [(c["name"], c["slot"], c["slot_name"]) for c in st["clips"]] == [("New Content.mp4", 2, "SD2")]
     assert [s["active"] for s in st["slots"]] == [False, True]
+
+
+def test_one_play_list_entry_accounts_for_one_file():
+    deck = _FakeDeck({1: [('Intro.mov', '1'), ('Intro.mp4', '2')]}, [('Intro', '2')])
+    assert len(views._read_state(deck)['other_files']) == 1

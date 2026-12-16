@@ -8,6 +8,7 @@ the ATEM control page.
 """
 import json
 import logging
+from collections import Counter
 
 from django.http import HttpResponseBadRequest, JsonResponse
 from django.views.decorators.http import require_GET, require_POST
@@ -25,6 +26,10 @@ class _BadAction(Exception):
 
 
 class _ListChanged(Exception):
+    pass
+
+
+class _OldPage(Exception):
     pass
 
 
@@ -54,16 +59,25 @@ def _slot_label(sid, nslots, si):
     return 'SD%d' % sid
 
 
-def _in_play_list(file_name, listed):
-    """Is this card file in the play list? ``listed`` holds the play list's
-    names, lowercased. Full name first; the file's extension is dropped only
-    to match a play-list name given without one (decks differ on whether
-    ``clips get`` repeats the extension)."""
-    n = (file_name or '').strip().lower()
-    if n in listed:
-        return True
-    stem, dot, _ext = n.rpartition('.')
-    return bool(dot and stem) and stem in listed
+def _not_in_play_list(files, names):
+    """The card files the play list doesn't account for. Each play-list entry
+    accounts for one file: by full name first (case-insensitive), then, for
+    an entry given without an extension (decks differ on whether ``clips
+    get`` repeats it), by the file's name minus its extension. So Intro.mov
+    and Intro.mp4 against one entry "Intro" leave one file over."""
+    left = Counter((n or '').strip().lower() for n in names)
+    keys = [(f['name'] or '').strip().lower() for f in files]
+    matched = [False] * len(files)
+    for i, k in enumerate(keys):
+        if left[k] > 0:
+            left[k] -= 1
+            matched[i] = True
+    for i, k in enumerate(keys):
+        stem, dot, _ext = k.rpartition('.')
+        if not matched[i] and dot and stem and left[stem] > 0:
+            left[stem] -= 1
+            matched[i] = True
+    return [f for f, m in zip(files, matched) if not m]
 
 
 def _read_play_list(hd, active):
@@ -130,9 +144,9 @@ def _read_state(hd):
         playlist, playlist_error = [], None
     clips = [{'clip_id': c.clip_id, 'name': c.name, 'duration': c.duration,
               'slot': active, 'slot_name': active_name} for c in playlist]
-    listed = {(c['name'] or '').strip().lower() for c in clips}
-    other_files = [f for f in files
-                   if f['slot'] != active or not _in_play_list(f['name'], listed)]
+    on_active = [f for f in files if f['slot'] == active]
+    unlisted = _not_in_play_list(on_active, [c['name'] for c in clips])
+    other_files = [f for f in files if f['slot'] != active or f in unlisted]
     return {
         'model': info.get('model') or '',
         'video_format': transport.get('video format') or '',
@@ -224,8 +238,13 @@ def hyperdeck_transport(request):
         if action == 'slot':
             hd.slot_select(int(body['slot']))
             return hd.transport_info()
-        if action in ('play', 'goto') and 'expect_slot' in body:
-            _check_play_list(hd, body)
+        if action in ('play', 'goto'):
+            if 'expect_slot' in body:
+                _check_play_list(hd, body)
+            elif body.get('slot') is not None:
+                # a page from before the play-list change: its ids are per
+                # card file, not play-list positions
+                raise _OldPage()
         if action == 'play':
             hd.play(loop=bool(body.get('loop')),
                     single_clip=bool(body.get('single_clip')),
@@ -248,6 +267,9 @@ def hyperdeck_transport(request):
         return JsonResponse({'error': "The deck's play list changed. The list "
                              "is refreshed: try again.",
                              'list_changed': True}, status=409)
+    except _OldPage:
+        return JsonResponse({'error': 'This page is out of date: reload it '
+                             'to play clips.'}, status=409)
     except (KeyError, ValueError, TypeError):
         return HttpResponseBadRequest('bad clip_id or slot')
     except (OSError, HyperdeckError) as e:
