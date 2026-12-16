@@ -4,7 +4,7 @@ ASC's HyperDeck tab (and the ATEM) shows the deck's play list (``clips get``,
 the active slot's timeline), not every file on the card. AV Server's content
 change edits the play list and leaves the old file on the card, so the modal
 built from ``disk list`` showed 2 clips where ASC showed 1.
-Files not in the play list now come back separately as ``other_files``.
+Files on the card that aren't in the play list aren't shown, as in ASC.
 """
 import json
 from unittest import mock
@@ -71,40 +71,29 @@ def test_clips_are_the_play_list_not_the_files():
     assert [(c['clip_id'], c['name'], c['duration']) for c in st['clips']] == \
         [(1, 'New Content.mp4', '00:00:20:00')]
     assert st['clips'][0]['slot'] == 1 and st['clips'][0]['slot_name'] == 'SD1'
-    assert [(f['name'], f['slot_name']) for f in st['other_files']] == \
-        [('Old Content.mp4', 'SD1')]
+    assert 'other_files' not in st
 
 
 def test_play_list_order_and_ids_are_the_decks():
     st = views._read_state(_FakeDeck({1: [A, B]}, [B, A]))
     assert [(c['clip_id'], c['name']) for c in st['clips']] == \
         [(1, 'New Content.mp4'), (2, 'Old Content.mp4')]
-    assert st['other_files'] == []
 
 
-def test_files_on_the_inactive_card_are_listed_separately():
+def test_play_list_is_the_active_cards():
     st = views._read_state(_FakeDeck({1: [A], 2: [B]}, [B], active=2))
     assert [c['name'] for c in st['clips']] == ['New Content.mp4']
     assert st['clips'][0]['slot_name'] == 'SD2'
-    assert [(f['name'], f['slot']) for f in st['other_files']] == \
-        [('Old Content.mp4', 1)]
     assert [s['active'] for s in st['slots']] == [False, True]
 
 
-def test_play_list_name_without_extension_still_matches_its_file():
-    st = views._read_state(_FakeDeck({1: [A, B]}, [('New Content', B[1])]))
-    assert [f['name'] for f in st['other_files']] == ['Old Content.mp4']
+def test_empty_play_list_is_empty():
+    assert views._read_state(_FakeDeck({1: [A, B]}, []))['clips'] == []
 
 
-def test_empty_play_list_keeps_the_files_visible():
-    st = views._read_state(_FakeDeck({1: [A, B]}, []))
-    assert st['clips'] == []
-    assert len(st['other_files']) == 2
-
-
-def test_play_list_refused_says_so_and_lists_files():
+def test_play_list_refused_says_so():
     st = views._read_state(_FakeDeck({1: [A]}, HyperdeckError(100, 'syntax error')))
-    assert st['clips'] == [] and [f['name'] for f in st['other_files']] == [A[0]]
+    assert st['clips'] == []
     assert st['playlist_error']
 
 
@@ -112,19 +101,8 @@ def test_play_list_ok_has_no_error():
     assert views._read_state(_FakeDeck({1: [A]}, [A]))['playlist_error'] is None
 
 
-def test_same_stem_files_are_not_merged():
-    # Intro.mov and Intro.mp4 on the card, only Intro.mp4 in the play list
-    deck = _FakeDeck({1: [('Intro.mov', '1'), ('Intro.mp4', '2')]}, [('Intro.mp4', '2')])
-    assert [f['name'] for f in views._read_state(deck)['other_files']] == ['Intro.mov']
-
-
-def test_dotted_name_without_extension_matches_its_file():
-    deck = _FakeDeck({1: [('Show v1.2.mp4', '1')]}, [('Show v1.2', '1')])
-    assert views._read_state(deck)['other_files'] == []
-
-
 @pytest.mark.django_db
-def test_state_endpoint_returns_play_list_and_other_files(client):
+def test_state_endpoint_returns_the_play_list(client):
     deck = _FakeDeck({1: [A, B]}, [B])
     with mock.patch('atem_control.hyperdeck.views.with_deck',
                     side_effect=lambda ip, fn: fn(deck)):
@@ -132,7 +110,6 @@ def test_state_endpoint_returns_play_list_and_other_files(client):
     body = r.json()
     assert r.status_code == 200
     assert [c['name'] for c in body['clips']] == ['New Content.mp4']
-    assert [f['name'] for f in body['other_files']] == ['Old Content.mp4']
 
 
 @pytest.mark.django_db
@@ -196,7 +173,6 @@ def test_switching_cards_is_its_own_action(client):
     assert r.json()['transport']['slot id'] == '2'
 
 
-
 @pytest.mark.django_db
 def test_play_is_refused_when_the_play_list_was_renumbered(client):
     # the modal showed [1: Old]; AV Server's content change made it [1: New]
@@ -235,8 +211,3 @@ def test_play_list_read_during_a_card_switch_is_tagged_with_the_new_card():
     st = views._read_state(deck)
     assert [(c["name"], c["slot"], c["slot_name"]) for c in st["clips"]] == [("New Content.mp4", 2, "SD2")]
     assert [s["active"] for s in st["slots"]] == [False, True]
-
-
-def test_one_play_list_entry_accounts_for_one_file():
-    deck = _FakeDeck({1: [('Intro.mov', '1'), ('Intro.mp4', '2')]}, [('Intro', '2')])
-    assert len(views._read_state(deck)['other_files']) == 1

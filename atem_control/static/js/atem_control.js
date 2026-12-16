@@ -2686,8 +2686,6 @@
         // [{id, name, status, connected, active}]
         clips: [],
         // the deck's play list: [{clip_id, name, duration, slot, slot_name}]
-        otherFiles: [],
-        // card files not in the play list: [{name, duration, slot, slot_name}]
         playlistError: null,
         // the deck refused `clips get` (its message)
         transport: {},
