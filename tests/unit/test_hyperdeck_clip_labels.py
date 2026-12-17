@@ -82,3 +82,17 @@ def test_an_empty_play_list_does_not_ask_the_host(client, use_hooks):
     calls.clear()
     r = _state(client, _FakeDeck({1: [A]}, []))
     assert r.json()['clips'] == [] and calls == []
+
+
+class OddShapeHooks(Hooks):
+    def hyperdeck_clip_labels(self, ip, names):
+        return {'New Content.mp4': {'text': 'Promo'}, 'Old Content.mp4': 1}
+
+
+@pytest.mark.django_db
+def test_odd_shapes_from_the_host_never_cost_the_play_list(client, use_hooks):
+    use_hooks('tests.unit.test_hyperdeck_clip_labels.OddShapeHooks')
+    r = _state(client, _FakeDeck({1: [A, B]}, [B, A]))
+    assert r.status_code == 200
+    assert {c['name']: c['labels'] for c in r.json()['clips']} == {
+        'New Content.mp4': [{'text': 'Promo', 'detail': ''}], 'Old Content.mp4': []}

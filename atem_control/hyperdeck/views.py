@@ -143,6 +143,11 @@ def _clip_labels(ip, clips):
         return
     for c in clips:
         labels = by_name.get((c['name'] or '').strip().lower()) or []
+        if isinstance(labels, dict):
+            labels = [labels]
+        if not isinstance(labels, (list, tuple)):
+            logger.warning('hyperdeck_clip_labels: %r is not a list of labels', labels)
+            continue
         c['labels'] = [{'text': str(lb.get('text') or ''), 'detail': str(lb.get('detail') or '')}
                        for lb in labels if isinstance(lb, dict) and lb.get('text')]
 
