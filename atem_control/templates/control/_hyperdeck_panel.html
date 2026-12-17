@@ -166,13 +166,24 @@
                                         <div class="flex-1 min-w-0">
                                             <div class="truncate text-sm" x-text="c.name"></div>
                                             <template x-if="c.labels && c.labels.length">
-                                                <div class="flex flex-wrap gap-1 mt-0.5">
+                                                <div class="flex flex-col items-start gap-0.5 mt-0.5 min-w-0">
                                                     <template x-for="lb in c.labels">
-                                                        <span class="inline-flex items-center gap-1 rounded bg-base-300/60 px-1.5 text-[11px] leading-4 opacity-70"
-                                                              :title="lb.detail ? lb.text + ' · ' + lb.detail : lb.text">
-                                                            <span class="font-medium" x-text="lb.text"></span>
-                                                            <span x-show="lb.detail" x-text="'· ' + lb.detail"></span>
-                                                        </span>
+                                                        <div class="flex flex-col items-start min-w-0 max-w-full">
+                                                            <span class="inline-flex items-center gap-1 max-w-full whitespace-nowrap rounded bg-base-300/60 px-1.5 text-[11px] leading-4 opacity-70"
+                                                                  :title="lb.detail ? lb.text + ' · ' + lb.detail : lb.text">
+                                                                <span class="font-medium shrink-0" x-text="lb.text"></span>
+                                                                <span x-show="lb.detail" class="truncate" x-text="'· ' + lb.detail"></span>
+                                                            </span>
+                                                            <div x-show="lb.link || lb.note"
+                                                                 class="truncate max-w-full text-[11px] leading-4 opacity-60 pl-1.5"
+                                                                 :title="[lb.link, lb.note].filter(Boolean).join(' · ')">
+                                                                <template x-if="lb.link && lb.url">
+                                                                    <a :href="lb.url" target="_blank" rel="noopener" class="link link-hover" x-text="lb.link"></a>
+                                                                </template>
+                                                                <template x-if="lb.link && !lb.url"><span x-text="lb.link"></span></template>
+                                                                <span x-show="lb.note" x-text="(lb.link ? ' · ' : '') + lb.note"></span>
+                                                            </div>
+                                                        </div>
                                                     </template>
                                                 </div>
                                             </template>
