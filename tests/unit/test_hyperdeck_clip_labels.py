@@ -61,7 +61,8 @@ def test_host_labels_go_on_their_clips_by_name(client, use_hooks):
     calls.clear()
     r = _state(client, _FakeDeck({1: [A, B]}, [B, A]))
     clips = {c['name']: c['labels'] for c in r.json()['clips']}
-    assert clips == {'New Content.mp4': [{'text': 'Promo', 'detail': 'reverts Dec 18, 14:00'}],
+    assert clips == {'New Content.mp4': [{'text': 'Promo', 'detail': 'reverts Dec 18, 14:00',
+                                         'link': '', 'url': '', 'note': ''}],
                      'Old Content.mp4': []}
     assert calls == [(DECK, ['New Content.mp4', 'Old Content.mp4'])]
 
@@ -95,4 +96,26 @@ def test_odd_shapes_from_the_host_never_cost_the_play_list(client, use_hooks):
     r = _state(client, _FakeDeck({1: [A, B]}, [B, A]))
     assert r.status_code == 200
     assert {c['name']: c['labels'] for c in r.json()['clips']} == {
-        'New Content.mp4': [{'text': 'Promo', 'detail': ''}], 'Old Content.mp4': []}
+        'New Content.mp4': [{'text': 'Promo', 'detail': '', 'link': '', 'url': '', 'note': ''}],
+        'Old Content.mp4': []}
+
+
+class SourceHooks(Hooks):
+    def hyperdeck_clip_labels(self, ip, names):
+        return {'New Content.mp4': [{'text': 'Promo', 'link': 'Job 12', 'url': '/jobs/?job=12',
+                                     'note': 'scheduled by sam'}],
+                'Old Content.mp4': [{'text': 'Revert', 'link': 'Job 13', 'url': 'javascript:alert(1)'},
+                                    {'text': 'Other', 'link': 'x', 'url': '//evil.example/'},
+                                    {'text': 'Web', 'url': 'https://example.com/a'}]}
+
+
+@pytest.mark.django_db
+def test_a_label_can_carry_a_line_with_a_link_and_a_note(client, use_hooks):
+    use_hooks('tests.unit.test_hyperdeck_clip_labels.SourceHooks')
+    r = _state(client, _FakeDeck({1: [A, B]}, [B, A]))
+    clips = {c['name']: c['labels'] for c in r.json()['clips']}
+    assert clips['New Content.mp4'] == [{'text': 'Promo', 'detail': '', 'link': 'Job 12',
+                                         'url': '/jobs/?job=12', 'note': 'scheduled by sam'}]
+    # only a path on the site or an http(s) address is kept as a link target
+    assert [lb['url'] for lb in clips['Old Content.mp4']] == ['', '', 'https://example.com/a']
+    assert [lb['link'] for lb in clips['Old Content.mp4']] == ['Job 13', 'x', '']

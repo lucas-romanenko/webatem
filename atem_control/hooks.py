@@ -150,7 +150,11 @@ class Hooks:
         (``names``: the clip names it lists), shown as muted chips under
         the clip's name in the HyperDeck panel. Return ``{clip name: [label,
         ...]}`` where a label is ``{'text': 'Promo', 'detail': 'reverts
-        Dec 18, 14:00'}`` (``detail`` optional); names match without regard
+        Dec 18, 14:00'}`` (``detail`` optional). Optional too, a muted line
+        under the chip: ``link`` (its text, a link when ``url`` is a path on
+        this site or an http(s) address; opens in a new tab) then ``note``,
+        e.g. ``{'link': 'Job 12', 'url': '/jobs/12', 'note': 'by sam'}``
+        shows "Job 12 · by sam". Names match without regard
         to case, clips not in it get nothing. Called on every panel refresh
         (about every 2 s), so keep it cheap. Default: no labels."""
         return {}

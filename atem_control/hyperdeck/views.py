@@ -128,7 +128,7 @@ def _read_state(hd):
 
 def _clip_labels(ip, clips):
     """Set each clip's ``labels`` from the host (``hooks.hyperdeck_clip_labels``):
-    a list of ``{text, detail}``, empty when the host has none. A host that
+    a list of ``{text, detail, link, url, note}``, empty when the host has none. A host that
     fails costs the labels, never the play list."""
     from atem_control import hooks
     for c in clips:
@@ -148,8 +148,27 @@ def _clip_labels(ip, clips):
         if not isinstance(labels, (list, tuple)):
             logger.warning('hyperdeck_clip_labels: %r is not a list of labels', labels)
             continue
-        c['labels'] = [{'text': str(lb.get('text') or ''), 'detail': str(lb.get('detail') or '')}
-                       for lb in labels if isinstance(lb, dict) and lb.get('text')]
+        c['labels'] = [_label(lb) for lb in labels if isinstance(lb, dict) and lb.get('text')]
+
+
+def _safe_url(url):
+    """A label's link target: a path on this site or an http(s) address,
+    anything else ('javascript:', '//host') is dropped."""
+    url = str(url or '').strip()
+    if url.startswith('/') and not url.startswith('//'):
+        return url
+    if url.lower().startswith(('http://', 'https://')):
+        return url
+    return ''
+
+
+def _label(lb):
+    """One clip label for the panel: the chip (``text``, ``detail``) and an
+    optional muted line under it, ``link`` (shown as a link to ``url``)
+    then ``note``."""
+    return {'text': str(lb.get('text') or ''), 'detail': str(lb.get('detail') or ''),
+            'link': str(lb.get('link') or ''), 'url': _safe_url(lb.get('url')),
+            'note': str(lb.get('note') or '')}
 
 
 def _read_status(hd):
