@@ -153,8 +153,12 @@ def _clip_labels(ip, clips):
 
 def _safe_url(url):
     """A label's link target: a path on this site or an http(s) address,
-    anything else ('javascript:', '//host') is dropped."""
+    anything else ('javascript:', '//host', '/\\host') is dropped. Browsers
+    read a backslash as a slash and skip tabs and newlines, so a URL with
+    either is dropped too."""
     url = str(url or '').strip()
+    if '\\' in url or any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return ''
     if url.startswith('/') and not url.startswith('//'):
         return url
     if url.lower().startswith(('http://', 'https://')):

@@ -106,6 +106,8 @@ class SourceHooks(Hooks):
                                      'note': 'scheduled by sam'}],
                 'Old Content.mp4': [{'text': 'Revert', 'link': 'Job 13', 'url': 'javascript:alert(1)'},
                                     {'text': 'Other', 'link': 'x', 'url': '//evil.example/'},
+                                    {'text': 'Slash', 'url': '/\\evil.example/'},
+                                    {'text': 'Tab', 'url': '/\t/evil.example/'},
                                     {'text': 'Web', 'url': 'https://example.com/a'}]}
 
 
@@ -117,5 +119,5 @@ def test_a_label_can_carry_a_line_with_a_link_and_a_note(client, use_hooks):
     assert clips['New Content.mp4'] == [{'text': 'Promo', 'detail': '', 'link': 'Job 12',
                                          'url': '/jobs/?job=12', 'note': 'scheduled by sam'}]
     # only a path on the site or an http(s) address is kept as a link target
-    assert [lb['url'] for lb in clips['Old Content.mp4']] == ['', '', 'https://example.com/a']
-    assert [lb['link'] for lb in clips['Old Content.mp4']] == ['Job 13', 'x', '']
+    assert [lb['url'] for lb in clips['Old Content.mp4']] == ['', '', '', '', 'https://example.com/a']
+    assert [lb['link'] for lb in clips['Old Content.mp4']] == ['Job 13', 'x', '', '', '']
