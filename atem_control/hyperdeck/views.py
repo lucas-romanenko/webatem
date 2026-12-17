@@ -126,6 +126,32 @@ def _read_state(hd):
     }
 
 
+def _clip_labels(ip, clips):
+    """Set each clip's ``labels`` from the host (``hooks.hyperdeck_clip_labels``):
+    a list of ``{text, detail}``, empty when the host has none. A host that
+    fails costs the labels, never the play list."""
+    from atem_control import hooks
+    for c in clips:
+        c['labels'] = []
+    if not clips:
+        return
+    try:
+        got = hooks.get().hyperdeck_clip_labels(ip, [c['name'] for c in clips]) or {}
+        by_name = {str(k).strip().lower(): v for k, v in got.items()}
+    except Exception:  # noqa: BLE001
+        logger.exception('hyperdeck_clip_labels failed for %s', ip)
+        return
+    for c in clips:
+        labels = by_name.get((c['name'] or '').strip().lower()) or []
+        if isinstance(labels, dict):
+            labels = [labels]
+        if not isinstance(labels, (list, tuple)):
+            logger.warning('hyperdeck_clip_labels: %r is not a list of labels', labels)
+            continue
+        c['labels'] = [{'text': str(lb.get('text') or ''), 'detail': str(lb.get('detail') or '')}
+                       for lb in labels if isinstance(lb, dict) and lb.get('text')]
+
+
 def _read_status(hd):
     """Just live transport status — the fast-changing part the modal polls."""
     return {'transport': hd.transport_info()}
@@ -143,9 +169,10 @@ def hyperdeck_state(request):
     try:
         state = with_deck(ip, _read_state)
         state['name'] = _deck_name(ip)
-        return JsonResponse(state)
     except (OSError, HyperdeckError) as e:
         return JsonResponse({'error': str(e), 'name': _deck_name(ip)}, status=502)
+    _clip_labels(ip, state['clips'])        # off the deck's lock
+    return JsonResponse(state)
 
 
 @require_GET

@@ -163,7 +163,20 @@
                                          :class="window.AtemHyperdeck.isClipPlaying(c) ? 'bg-primary/10' : 'hover:bg-base-300/50'">
                                         <i class="bi bi-play-fill text-primary shrink-0 w-4 text-center"
                                            :class="window.AtemHyperdeck.isClipPlaying(c) ? '' : 'invisible'"></i>
-                                        <span class="flex-1 truncate text-sm" x-text="c.name"></span>
+                                        <div class="flex-1 min-w-0">
+                                            <div class="truncate text-sm" x-text="c.name"></div>
+                                            <template x-if="c.labels && c.labels.length">
+                                                <div class="flex flex-wrap gap-1 mt-0.5">
+                                                    <template x-for="lb in c.labels">
+                                                        <span class="inline-flex items-center gap-1 rounded bg-base-300/60 px-1.5 text-[11px] leading-4 opacity-70"
+                                                              :title="lb.detail ? lb.text + ' · ' + lb.detail : lb.text">
+                                                            <span class="font-medium" x-text="lb.text"></span>
+                                                            <span x-show="lb.detail" x-text="'· ' + lb.detail"></span>
+                                                        </span>
+                                                    </template>
+                                                </div>
+                                            </template>
+                                        </div>
                                         <span class="badge badge-ghost badge-sm shrink-0" x-text="c.slot_name"></span>
                                         <span class="font-mono text-xs opacity-50 tabular-nums shrink-0" x-text="c.duration"></span>
                                         <div class="flex gap-1 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">

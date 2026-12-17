@@ -145,6 +145,16 @@ class Hooks:
         """The HyperDeck at ``ip`` reported its model."""
         return None
 
+    def hyperdeck_clip_labels(self, ip, names):
+        """Small labels for clips in the play list of the HyperDeck at ``ip``
+        (``names``: the clip names it lists), shown as muted chips under
+        the clip's name in the HyperDeck panel. Return ``{clip name: [label,
+        ...]}`` where a label is ``{'text': 'Promo', 'detail': 'reverts
+        Dec 18, 14:00'}`` (``detail`` optional); names match without regard
+        to case, clips not in it get nothing. Called on every panel refresh
+        (about every 2 s), so keep it cheap. Default: no labels."""
+        return {}
+
     def hyperdeck_binding_diff(self, connection, ip):
         """After connecting: compare the switcher's HyperDeck bindings with
         what the host knows. Return {'orphans': [...]} to have the page list
